@@ -56,7 +56,7 @@ struct State {
     uint32_t nextDecision = 0;
     bool held = false;
     uint8_t reason = R_START;
-    uint8_t status = S_OK;
+    uint8_t status = ST_OK;
     uint64_t lastSig = 0;
 
     bool resetPending = false;
@@ -246,12 +246,12 @@ void clearSnaps() {
 void saveSnap(PlayLayer* pl, int32_t id) {
     size_t budget = static_cast<size_t>(std::max<int64_t>(0, settingInt("max-snapshots")));
     if (budget == 0) {
-        g.status = S_NO_CP;
+        g.status = ST_NO_CP;
         return;
     }
     CheckpointObject* cp = pl->createCheckpoint();
     if (!cp) {
-        g.status = S_CP_FAILED;
+        g.status = ST_CP_FAILED;
         return;
     }
     cp->retain();
@@ -471,7 +471,7 @@ void onPlayLayerInit(PlayLayer* pl) {
     g.nextDecision = 0;
     g.held = false;
     g.reason = R_START;
-    g.status = S_OK;
+    g.status = ST_OK;
     g.lastSig = 0;
     g.resetPending = g.deathHandled = g.completeHandled = false;
     g.pendingLoad = -1;
@@ -528,7 +528,7 @@ void beforeTick(GJBaseGameLayer* gl) {
         return;
     }
     applyCommon(r);
-    g.status = S_OK;
+    g.status = ST_OK;
 
     if (!controlling()) {  // bot finished / gave up: hand the controls back
         releaseControl(gl);
@@ -626,7 +626,7 @@ void afterReset(PlayLayer* pl) {
     g.resetPending = false;
     g.deathHandled = false;
     g.completeHandled = false;
-    g.status = S_OK;
+    g.status = ST_OK;
 
     // A fresh attempt: nothing is held. Trust the game's own view of the button, so we
     // only inject a transition when it is really needed (no phantom clicks).
@@ -647,7 +647,7 @@ void afterReset(PlayLayer* pl) {
             setJump(gl, it->second.held);        // no-op when it already matches the snapshot
             reason = R_LOAD;
         } else {
-            g.status = S_CP_MISSING;  // evicted / never saved: we restarted from tick 0 instead
+            g.status = ST_CP_MISSING;  // evicted / never saved: we restarted from tick 0 instead
         }
     }
     g.pendingLoad = -1;
