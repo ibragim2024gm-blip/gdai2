@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -39,6 +42,48 @@ std::unordered_map<std::string, std::shared_ptr<sim::Result>>& cache() {
 std::string levelKey(GJGameLevel* l) {
     std::string name = l->m_levelName;
     return fmt::format("{}|{}|{}", l->m_levelID.value(), name, l->m_levelString.size());
+}
+
+// ---- persistence (routes survive restarts) -----------------------------------------------------
+std::filesystem::path planPath(std::string const& key) {
+    return Mod::get()->getSaveDir() / fmt::format("plan_{:016x}.bin", std::hash<std::string>{}(key));
+}
+
+template <class T>
+void wr(std::ofstream& f, T v) { f.write(reinterpret_cast<char const*>(&v), sizeof(T)); }
+template <class T>
+bool rd(std::ifstream& f, T& v) { return static_cast<bool>(f.read(reinterpret_cast<char*>(&v), sizeof(T))); }
+
+void savePlan(std::string const& key, sim::Result const& r) {
+    std::ofstream f(planPath(key), std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    wr<uint32_t>(f, 0x31504447u);
+    wr<uint32_t>(f, static_cast<uint32_t>(r.events.size()));
+    for (auto const& e : r.events) { wr<float>(f, e.dist); wr<uint8_t>(f, e.held ? 1 : 0); }
+    wr<uint32_t>(f, static_cast<uint32_t>(r.trace.size()));
+    for (auto const& t : r.trace) { wr<float>(f, t.dist); wr<float>(f, t.y); wr<float>(f, t.vy); wr<uint8_t>(f, t.mode); }
+}
+
+std::shared_ptr<sim::Result> loadPlanFile(std::string const& key) {
+    std::ifstream f(planPath(key), std::ios::binary);
+    if (!f) return nullptr;
+    uint32_t magic = 0, n = 0;
+    if (!rd(f, magic) || magic != 0x31504447u || !rd(f, n) || n > 10000000) return nullptr;
+    auto r = std::make_shared<sim::Result>();
+    for (uint32_t i = 0; i < n; ++i) {
+        sim::Event e; uint8_t h = 0;
+        if (!rd(f, e.dist) || !rd(f, h)) return nullptr;
+        e.held = h != 0;
+        r->events.push_back(e);
+    }
+    if (!rd(f, n) || n > 10000000) return nullptr;
+    for (uint32_t i = 0; i < n; ++i) {
+        sim::TracePoint t;
+        if (!rd(f, t.dist) || !rd(f, t.y) || !rd(f, t.vy) || !rd(f, t.mode)) return nullptr;
+        r->trace.push_back(t);
+    }
+    r->ok = true;
+    return r;
 }
 
 // ---- level string parsing -------------------------------------------------------------------
@@ -167,6 +212,8 @@ bool isUnsupported(GameObject* o) {
     }
 }
 
+float g_hazW = 0.f, g_hazH = 0.f;  // first hazard box the game gave us (diagnostics)
+
 bool buildObject(RawObj const& r, sim::Obj& out, bool& unsupported) {
     unsupported = false;
     GameObject* o = GameObject::createWithKey(r.id);
@@ -191,6 +238,16 @@ bool buildObject(RawObj const& r, sim::Obj& out, bool& unsupported) {
         // rect is local: apply the 90 degree swap ourselves
         float rot = std::fmod(std::fabs(r.rot), 180.f);
         if (std::fabs(rot - 90.f) < 1.f) std::swap(w, h);
+    }
+    if (out.kind == sim::K_HAZARD) {
+        g_hazW = w;
+        g_hazH = h;
+        // If the game hands us a sprite-sized box for a spike (about one block), use the much smaller real
+        // hit area (roughly 6 x 12 for a normal spike) instead of treating the whole block as deadly.
+        if (w >= 24.f && w <= 36.f && h >= 24.f && h <= 36.f) {
+            w *= 0.25f;
+            h *= 0.45f;
+        }
     }
     out.x0 = cx - w / 2;
     out.x1 = cx + w / 2;
@@ -231,6 +288,7 @@ private:
     sim::Progress m_prog;
     std::thread m_thread;
     std::atomic<bool> m_solved{false};
+    std::atomic<int> m_attempt{1};
     std::shared_ptr<sim::Result> m_result = std::make_shared<sim::Result>();
 
     CCLabelBMFont* m_label = nullptr;
@@ -288,8 +346,8 @@ private:
     void fail(std::string const& why) {
         m_stage = Stage::Failed;
         m_label->setString(("AI Path: " + why).c_str());
-        m_label->limitLabelWidth(260.f, 0.45f, 0.1f);
-        m_closeIn = 3.0f;
+        m_label->limitLabelWidth(270.f, 0.45f, 0.1f);
+        m_closeIn = 12.0f;
         m_success = false;
         this->scheduleUpdate();
     }
@@ -320,7 +378,29 @@ private:
                     p.hazardMargin = static_cast<float>(mod->getSettingValue<double>("hazard-margin"));
                     m_stage = Stage::Solve;
                     m_thread = std::thread([this, p]() {
-                        *m_result = sim::solve(m_parsed.level, p, &m_prog);
+                        std::vector<sim::Params> tries;
+                        tries.push_back(p);
+                        sim::Params b = p;  // 2nd try: no safety margin, wider search
+                        b.hazardMargin = 0.f;
+                        b.beam = std::min(8000, p.beam * 2);
+                        tries.push_back(b);
+                        sim::Params c = b;  // 3rd try: slightly forgiving hazards, finer inputs, widest search
+                        c.hazardMargin = -3.f;
+                        c.beam = std::min(8000, p.beam * 3);
+                        c.chunk = std::max(1, std::min(p.chunk, 2));
+                        tries.push_back(c);
+                        float best = 0.f;
+                        for (size_t i = 0; i < tries.size(); ++i) {
+                            m_attempt = static_cast<int>(i) + 1;
+                            m_prog.frac = 0.f;
+                            sim::Result r = sim::solve(m_parsed.level, tries[i], &m_prog);
+                            best = std::max(best, r.bestX);
+                            if (r.ok || m_prog.cancel || i + 1 == tries.size()) {
+                                r.bestX = best;
+                                *m_result = std::move(r);
+                                break;
+                            }
+                        }
                         m_solved = true;
                     });
                 }
@@ -329,23 +409,36 @@ private:
             case Stage::Solve: {
                 float f = m_prog.frac.load();
                 setBar(f);
-                m_label->setString(fmt::format("Calculating route... {}%", static_cast<int>(f * 100)).c_str());
+                m_label->setString(fmt::format("Calculating route... {}% (try {}/3)", static_cast<int>(f * 100), m_attempt.load()).c_str());
                 if (m_solved) {
                     m_thread.join();
                     if (m_result->ok) {
                         m_stage = Stage::Done;
                         setBar(1.f);
                         std::string extra = m_unsupported ? fmt::format(" ({} unsupported objects ignored)", m_unsupported) : "";
-                        m_label->setString(("Route ready" + extra).c_str());
+                        m_label->setString(("Route ready - press Play Path" + extra).c_str());
                         m_label->limitLabelWidth(260.f, 0.45f, 0.1f);
                         cache()[m_key] = m_result;
-                        ai::arm(m_result);
+                        savePlan(m_key, *m_result);
                         m_success = true;
-                        m_closeIn = 0.8f;
+                        m_closeIn = 1.5f;
                     } else {
-                        fail(fmt::format("no route found (got to {:.0f}%)",
-                                         100.f * (m_result->bestX - m_parsed.level.startX) /
-                                             std::max(1.f, m_parsed.level.endX - m_parsed.level.startX)));
+                        float pct = 100.f * (m_result->bestX - m_parsed.level.startX) /
+                                    std::max(1.f, m_parsed.level.endX - m_parsed.level.startX);
+                        std::string killer = "?";
+                        if (m_result->killIdx >= 0 && m_result->killIdx < static_cast<int>(m_parsed.level.objs.size())) {
+                            auto const& o = m_parsed.level.objs[static_cast<size_t>(m_result->killIdx)];
+                            killer = fmt::format("{} x{:.0f} y{:.0f} {:.0f}x{:.0f}", o.kind == sim::K_HAZARD ? "hazard" : "block",
+                                                 o.x0, o.y0, o.x1 - o.x0, o.y1 - o.y0);
+                        }
+                        std::string report = fmt::format(
+                            "no route: {:.0f}%, mode {}, player y{:.0f}, killed by {}, start x{:.0f} mode {}, {} objs, {} unsupported, raw hazard {:.0f}x{:.0f}",
+                            pct, static_cast<int>(m_result->killMode), m_result->killY, killer, m_parsed.level.startX,
+                            static_cast<int>(m_parsed.level.startMode), m_parsed.level.objs.size(), m_unsupported, g_hazW, g_hazH);
+                        log::warn("AI Path: {}", report);
+                        fail(fmt::format("no route found ({:.0f}%)", pct));
+                        m_closeIn = 2.0f;
+                        FLAlertLayer::create("AI Path: no route", report, "OK")->show();
                     }
                 }
                 break;
@@ -371,16 +464,24 @@ private:
 void run(CCNode* parent, GJGameLevel* level, std::function<void(bool)> done) {
     if (!parent || !level) return;
     if (parent->getChildByID("ai-plan-overlay"_spr)) return;  // already calculating
-    auto it = cache().find(levelKey(level));
-    if (it != cache().end() && it->second && it->second->ok) {
-        ai::arm(it->second);
-        if (done) done(true);
-        return;
-    }
     auto* ov = PlanOverlay::create(level, std::move(done));
     if (!ov) return;
     ov->setID("ai-plan-overlay"_spr);
     parent->addChild(ov, 500);
+}
+
+bool play(GJGameLevel* level) {
+    if (!level) return false;
+    std::string key = levelKey(level);
+    auto it = cache().find(key);
+    std::shared_ptr<sim::Result> plan = it != cache().end() ? it->second : nullptr;
+    if (!plan) {
+        plan = loadPlanFile(key);
+        if (plan) cache()[key] = plan;
+    }
+    if (!plan || !plan->ok) return false;
+    ai::arm(plan);
+    return true;
 }
 
 }  // namespace gdai::planner

@@ -81,6 +81,10 @@ struct Result {
     std::vector<Event> events;   // input toggles
     std::vector<TracePoint> trace;
     uint32_t ticks = 0;
+    // when no route exists: the object most branches died on at the furthest point
+    int killIdx = -1;
+    float killX = 0.f, killY = 0.f;
+    uint8_t killMode = 0;
 };
 
 struct Progress {

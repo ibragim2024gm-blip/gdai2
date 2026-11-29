@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <unordered_map>
 
 namespace gdai::sim {
 
@@ -68,6 +69,13 @@ State initialState(Level const& lv) {
 }
 
 namespace {
+
+thread_local int g_kill = -1;
+
+inline Step dead(Level const& lv, std::vector<Obj>::const_iterator it) {
+    g_kill = static_cast<int>(it - lv.objs.begin());
+    return Step::Dead;
+}
 
 inline bool overlaps(float ax0, float ay0, float ax1, float ay1, Obj const& o, float grow = 0.f) {
     return ax0 < o.x1 + grow && ax1 > o.x0 - grow && ay0 < o.y1 + grow && ay1 > o.y0 - grow;
@@ -242,14 +250,14 @@ Step stepTick(State& s, bool held, Level const& lv, Params const& p) {
         for (; it != lv.objs.end() && it->x0 <= x1 + 2.f; ++it) {
             Obj const& o = *it;
             if (o.kind == K_HAZARD) {
-                if (overlaps(x0, y0, x1, y1, o, p.hazardMargin)) return Step::Dead;
+                if (overlaps(x0, y0, x1, y1, o, p.hazardMargin)) return dead(lv, it);
             } else if (o.kind == K_SOLID) {
                 // a solid we are standing on / sliding along has no vertical overlap (strict)
                 if (overlaps(x0, y0 + 0.02f, x1, y1 - 0.02f, o)) {
                     float ov = std::min(y1, o.y1) - std::max(y0, o.y0);
                     // tiny corner overlaps while landing are resolved vertically instead
                     bool above = dir2 > 0 ? (y0 >= o.y1 - K::kLandTol) : (y1 <= o.y0 + K::kLandTol);
-                    if (!(above && ov <= K::kLandTol)) return Step::Dead;
+                    if (!(above && ov <= K::kLandTol)) return dead(lv, it);
                 }
             }
         }
@@ -287,7 +295,7 @@ Step stepTick(State& s, bool held, Level const& lv, Params const& p) {
         for (; it != lv.objs.end() && it->x0 <= x1 + 2.f; ++it) {
             Obj const& o = *it;
             if (o.kind == K_HAZARD) {
-                if (overlaps(x0, y0, x1, y1, o, p.hazardMargin)) return Step::Dead;
+                if (overlaps(x0, y0, x1, y1, o, p.hazardMargin)) return dead(lv, it);
                 continue;
             }
             if (o.kind != K_SOLID) continue;
@@ -299,11 +307,11 @@ Step stepTick(State& s, bool held, Level const& lv, Params const& p) {
                     if (s.vy < 0.f) s.vy = 0.f;
                     landed = true;
                 } else if (pTop <= o.y0 + K::kLandTol && dy >= 0.f) {  // bumping a ceiling
-                    if (s.mode == WAVE) return Step::Dead;
+                    if (s.mode == WAVE) return dead(lv, it);
                     s.y = o.y0 - hh;
                     if (s.vy > 0.f) s.vy = 0.f;
                 } else {
-                    return Step::Dead;
+                    return dead(lv, it);
                 }
             } else {
                 if (pTop <= o.y0 + K::kLandTol && dy >= 0.f) {
@@ -311,11 +319,11 @@ Step stepTick(State& s, bool held, Level const& lv, Params const& p) {
                     if (s.vy > 0.f) s.vy = 0.f;
                     landed = true;
                 } else if (pBottom >= o.y1 - K::kLandTol && dy <= 0.f) {
-                    if (s.mode == WAVE) return Step::Dead;
+                    if (s.mode == WAVE) return dead(lv, it);
                     s.y = o.y1 + hh;
                     if (s.vy < 0.f) s.vy = 0.f;
                 } else {
-                    return Step::Dead;
+                    return dead(lv, it);
                 }
             }
             // geometry changed; refresh the box for the following objects
@@ -402,13 +410,21 @@ Result solve(Level const& lv, Params const& p, Progress* prog) {
         if (prog && prog->cancel.load()) return res;
         next.clear();
         std::vector<uint16_t> parents;
+        std::unordered_map<int, int> kills;
+        float killY = 0.f;
+        uint8_t killMode = 0;
         for (uint32_t i = 0; i < cur.size(); ++i) {
             for (int a = 0; a < 2; ++a) {
                 bool held = a == 1;
                 State s = cur[i].s;
                 Step r = Step::Alive;
                 for (int t = 0; t < chunk && r == Step::Alive; ++t) r = stepTick(s, held, lv, p);
-                if (r == Step::Dead) continue;
+                if (r == Step::Dead) {
+                    ++kills[g_kill];
+                    killY = s.y;
+                    killMode = s.mode;
+                    continue;
+                }
                 if (r == Step::Won) {
                     // append the final layer then rebuild
                     finish(layer, i, held);
@@ -417,7 +433,16 @@ Result solve(Level const& lv, Params const& p, Progress* prog) {
                 next.push_back({s, cellKey(s), i, held, held != cur[i].s.held});
             }
         }
-        if (next.empty()) return res;  // every branch died: res.ok == false, bestX is set
+        if (next.empty()) {  // every branch died: res.ok == false, bestX is set
+            int best = -1, bc = 0;
+            for (auto const& [idx, c] : kills)
+                if (c > bc) { bc = c; best = idx; }
+            res.killIdx = best;
+            res.killY = killY;
+            res.killMode = killMode;
+            res.killX = cur.empty() ? 0.f : cur[0].s.x;
+            return res;
+        }
 
         // de-duplicate equal cells, keep a spread over (y, vy) if there are too many
         std::sort(next.begin(), next.end(), [](Node const& a, Node const& b) {
