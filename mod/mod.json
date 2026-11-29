@@ -1,0 +1,43 @@
+{
+	"geode": "5.11.2",
+	"gd": {
+		"win": "2.2081"
+	},
+	"id": "ibra.gd_ai_bridge",
+	"name": "GD AI Bridge",
+	"version": "v2.0.0",
+	"developer": "ibra",
+	"description": "Local TCP bridge that lets an external Python process search for and play a route using the live game as the simulator.",
+	"settings": {
+		"safe-mode": {
+			"type": "bool",
+			"name": "Safe mode",
+			"description": "Marks AI-controlled runs as test runs so nothing is saved or submitted (stats, completions, progress). Recommended.",
+			"default": true
+		},
+		"max-objects": {
+			"type": "int",
+			"name": "Max objects per state",
+			"description": "Upper bound of nearby objects sent with every decision.",
+			"default": 600,
+			"min": 50,
+			"max": 1200
+		},
+		"max-snapshots": {
+			"type": "int",
+			"name": "Max live snapshots",
+			"description": "How many game-state snapshots may exist at once. Set to 0 to disable snapshots (the bot then falls back to restart + replay).",
+			"default": 384,
+			"min": 0,
+			"max": 2048
+		},
+		"reply-timeout": {
+			"type": "int",
+			"name": "Bot reply timeout (ms)",
+			"description": "If the Python bot does not answer within this time the AI session is aborted and control returns to you.",
+			"default": 5000,
+			"min": 500,
+			"max": 60000
+		}
+	}
+}
