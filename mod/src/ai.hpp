@@ -1,25 +1,25 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
+#include <memory>
 
-// Controller that sits between the game and the Python bot.
+#include "sim.hpp"
+
+// Replays a pre-calculated route by injecting jump presses at the right distance.
 namespace gdai::ai {
 
-// "AI Path" button pressed on a level page: the next PlayLayer is AI-controlled.
-void arm(GJGameLevel* level, bool editorLevel);
+// Route calculated in the menu: the next PlayLayer replays it.
+void arm(std::shared_ptr<sim::Result> plan);
 
 void onPlayLayerInit(PlayLayer* pl);   // after PlayLayer::init
 void onPlayLayerQuit(PlayLayer* pl);   // before PlayLayer::onQuit
-void onEndLevelLayer();                // EndLevelLayer shown: hand control back
+void afterReset(PlayLayer* pl);        // after PlayLayer::resetLevel
+void onDeath(PlayLayer* pl);           // before destroyPlayer
+void onComplete();                     // levelComplete
 
-bool controlling();   // the bot currently owns the jump button
+bool controlling();   // the route currently owns the jump button
 bool injecting();     // true only while *we* call handleButton
 
-void beforeTick(GJBaseGameLayer* gl);  // GJBaseGameLayer::processCommands (before original, full ticks only)
-void afterTick(GJBaseGameLayer* gl);   // ... and after
-
-void onDeath(PlayLayer* pl, PlayerObject* player, GameObject* killer);  // before original destroyPlayer
-bool onComplete(PlayLayer* pl);        // returns true => swallow original levelComplete
-void afterReset(PlayLayer* pl);        // after original resetLevel
+void beforeTick(GJBaseGameLayer* gl);  // GJBaseGameLayer::processCommands, before the original
 
 }  // namespace gdai::ai

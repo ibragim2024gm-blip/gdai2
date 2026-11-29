@@ -1,38 +1,27 @@
 // GD AI Bridge - Geode mod entry point: all hooks live here.
 //
-// Hooks: PlayLayer, GJBaseGameLayer, LevelInfoLayer, EditLevelLayer, EndLevelLayer.
+// Pressing "AI Path" on a level page calculates a route from the level data (with a progress
+// bar), then opens the level and replays the route.
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditLevelLayer.hpp>
-#include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
 #include "ai.hpp"
-#include "bridge.hpp"
-#include "protocol.hpp"
+#include "planner.hpp"
 
 using namespace geode::prelude;
 
-$on_mod(Loaded) {
-    if (!gdai::bridge::start(gdai::kPort)) {
-        log::error("GD AI Bridge: could not listen on 127.0.0.1:{} (port in use?)", gdai::kPort);
-    } else {
-        log::info("GD AI Bridge: listening on 127.0.0.1:{}", gdai::kPort);
-    }
-}
-
 // ---- physics ----------------------------------------------------------------------------
 class $modify(AIBaseGameLayer, GJBaseGameLayer) {
-    // Runs once per physics tick (240/s). Half ticks are skipped so the tick counter is exact.
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (!isHalfTick) gdai::ai::beforeTick(this);
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-        if (!isHalfTick) gdai::ai::afterTick(this);
     }
 
-    // Human input is ignored while the bot is driving; our own injections pass through.
+    // Human input is ignored while the route is being replayed; our own injections pass through.
     void handleButton(bool down, int button, bool isPlayer1) {
         if (gdai::ai::controlling() && !gdai::ai::injecting() &&
             static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
@@ -56,25 +45,18 @@ class $modify(AIPlayLayer, PlayLayer) {
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        gdai::ai::onDeath(this, player, object);
+        gdai::ai::onDeath(this);
         PlayLayer::destroyPlayer(player, object);
     }
 
     void levelComplete() {
-        if (gdai::ai::onComplete(this)) return;  // route found: restart instead of the end screen
+        gdai::ai::onComplete();
         PlayLayer::levelComplete();
     }
 
     void onQuit() {
         gdai::ai::onPlayLayerQuit(this);
         PlayLayer::onQuit();
-    }
-};
-
-class $modify(AIEndLevelLayer, EndLevelLayer) {
-    void customSetup() {
-        EndLevelLayer::customSetup();
-        gdai::ai::onEndLevelLayer();
     }
 };
 
@@ -101,8 +83,9 @@ class $modify(AILevelInfoLayer, LevelInfoLayer) {
     }
 
     void onAIPath(CCObject*) {
-        gdai::ai::arm(m_level, false);
-        this->onPlay(nullptr);
+        gdai::planner::run(this, m_level, [this](bool ok) {
+            if (ok) this->onPlay(nullptr);
+        });
     }
 };
 
@@ -119,7 +102,8 @@ class $modify(AIEditLevelLayer, EditLevelLayer) {
     }
 
     void onAIPath(CCObject*) {
-        gdai::ai::arm(m_level, true);
-        this->onPlay(nullptr);
+        gdai::planner::run(this, m_level, [this](bool ok) {
+            if (ok) this->onPlay(nullptr);
+        });
     }
 };
