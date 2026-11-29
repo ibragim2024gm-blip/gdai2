@@ -25,7 +25,7 @@ enum Flag : uint8_t {
 };
 
 enum Reason : uint8_t { R_PERIODIC = 0, R_EVENT = 1, R_START = 2, R_LOAD = 3 };
-enum Status : uint8_t { S_OK = 0, S_CP_MISSING = 1, S_CP_FAILED = 2, S_NO_CP = 3 };
+enum Status : uint8_t { ST_OK = 0, ST_CP_MISSING = 1, ST_CP_FAILED = 2, ST_NO_CP = 3 };
 enum Phase : uint8_t { PH_IDLE = 0, PH_SEARCH = 1, PH_PLAY = 2, PH_FAILED = 3, PH_DONE = 4 };
 enum Cmd : uint8_t { CMD_NONE = 0, CMD_SAVE = 1, CMD_LOAD = 2, CMD_RESTART = 4, CMD_FREE = 8 };
 
