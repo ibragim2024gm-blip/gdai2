@@ -9,11 +9,11 @@
 #include "protocol.hpp"
 
 #ifdef _WIN32
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
-    #endif
-    #include <winsock2.h>
-    #include <ws2tcpip.h>
+    // Geode's PCH already pulls in <windows.h> (and thus legacy winsock.h), so including
+    // winsock2.h/ws2tcpip.h here causes redefinition errors. Use the winsock 1.1 API surface
+    // (still linked against ws2_32) and avoid inet_pton/socklen_t.
+    #include <winsock.h>
+    using socklen_t = int;
     using sock_t = SOCKET;
     static constexpr sock_t kInvalid = INVALID_SOCKET;
     static void closeSock(sock_t s) { closesocket(s); }
@@ -95,7 +95,7 @@ bool start(uint16_t port) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);  // loopback only
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // loopback only
     if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(s, 1) != 0) {
         closeSock(s);
         return false;
