@@ -1,0 +1,44 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  python-tests:
+    name: Python search tests (mock game)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install numpy
+      - run: python -m unittest discover -s tests -v
+        working-directory: python
+
+  mod:
+    name: Geode mod (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          path: mod
+          target: Win64
+          combine: true
+
+  package:
+    name: Package .geode
+    runs-on: ubuntu-latest
+    needs: [mod]
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gd-ai-bridge
+          path: ${{ steps.build.outputs.build-output }}
