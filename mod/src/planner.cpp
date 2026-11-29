@@ -218,19 +218,19 @@ float g_hazW = 0.f, g_hazH = 0.f;  // first hazard box the game gave us (diagnos
 
 bool buildObject(RawObj const& r, sim::Obj& out, bool& unsupported) {
     unsupported = false;
-    // objectFromString is what the game itself uses to load a level: it sets the object's type, hitbox,
-    // rotation, flips and scale. createWithKey alone leaves every object as a plain solid block.
-    GameObject* o = GameObject::objectFromString(r.raw, false);
-    if (!o) {
-        o = GameObject::createWithKey(r.id);
-        if (!o) return false;
-        o->setPosition({r.x, r.y});
-        o->setRotation(r.rot);
-        o->setScaleX(r.sx);
-        o->setScaleY(r.sy);
-        if (r.fx) o->setFlipX(true);
-        if (r.fy) o->setFlipY(true);
-    }
+
+    // objectFromString does not exist in GD 2.2081 / Geode 5.11.2 bindings.
+    // Always create the object with createWithKey and apply the properties manually.
+    GameObject* o = GameObject::createWithKey(r.id);
+    if (!o) return false;
+
+    o->setPosition({r.x, r.y});
+    o->setRotation(r.rot);
+    o->setScaleX(r.sx);
+    o->setScaleY(r.sy);
+    if (r.fx) o->setFlipX(true);
+    if (r.fy) o->setFlipY(true);
+
     if (isUnsupported(o)) {
         unsupported = true;
         return false;
@@ -238,24 +238,29 @@ bool buildObject(RawObj const& r, sim::Obj& out, bool& unsupported) {
     if (!classify(o, out)) return false;
 
     CCRect rc = o->getObjectRect();
-    float w = std::max(1.f, rc.size.width), h = std::max(1.f, rc.size.height);
+    float w = std::max(1.f, rc.size.width);
+    float h = std::max(1.f, rc.size.height);
+
     bool world = std::fabs(rc.getMidX() - r.x) < 3.f && std::fabs(rc.getMidY() - r.y) < 3.f;
     float cx = r.x, cy = r.y;
+
     if (!world) {
         // rect is local: apply the 90 degree swap ourselves
         float rot = std::fmod(std::fabs(r.rot), 180.f);
         if (std::fabs(rot - 90.f) < 1.f) std::swap(w, h);
     }
+
     if (out.kind == sim::K_HAZARD) {
         g_hazW = w;
         g_hazH = h;
-        // If the game hands us a sprite-sized box for a spike (about one block), use the much smaller real
-        // hit area (roughly 6 x 12 for a normal spike) instead of treating the whole block as deadly.
+        // If the game hands us a sprite-sized box for a spike (about one block),
+        // use the much smaller real hit area instead of treating the whole block as deadly.
         if (w >= 24.f && w <= 36.f && h >= 24.f && h <= 36.f) {
             w *= 0.25f;
             h *= 0.45f;
         }
     }
+
     out.x0 = cx - w / 2;
     out.x1 = cx + w / 2;
     out.y0 = cy - h / 2;
