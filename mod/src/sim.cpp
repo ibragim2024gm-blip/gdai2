@@ -35,7 +35,7 @@ constexpr float kRobotJump = 10.0f;
 constexpr float kHalf[7] = {15.f, 15.f, 15.f, 15.f, 9.f, 15.f, 15.f};  // half hitbox per mode
 constexpr float kMiniScale = 0.6f;
 
-constexpr float kLandTol = 10.f;  // how far below a block's top we still count it as a landing
+constexpr float kLandTol = 10.f;  // how farX below a block's top we still count it as a landing
 constexpr float kShipGap = 300.f; // distance between floor and ceiling in ship-like modes
 }  // namespace K
 
@@ -43,12 +43,12 @@ constexpr float kShipGap = 300.f; // distance between floor and ceiling in ship-
 void Level::finalize() {
     std::sort(objs.begin(), objs.end(), [](Obj const& a, Obj const& b) { return a.x0 < b.x0; });
     maxWidth = 0.f;
-    float far = 0.f;
+    float farX = 0.f;
     for (auto const& o : objs) {
         maxWidth = std::max(maxWidth, o.x1 - o.x0);
-        far = std::max(far, o.x1);
+        farX = std::max(farX, o.x1);
     }
-    if (endX <= 0.f) endX = far + 60.f;
+    if (endX <= 0.f) endX = farX + 60.f;
 }
 
 State initialState(Level const& lv) {
