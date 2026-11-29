@@ -7,17 +7,12 @@ on:
   pull_request:
 
 jobs:
-  python-tests:
-    name: Python search tests (mock game)
+  sim-tests:
+    name: Simulator tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install numpy
-      - run: python -m unittest discover -s tests -v
-        working-directory: python
+      - run: g++ -std=c++20 -O2 -Imod/src mod/tests/sim_test.cpp mod/src/sim.cpp -o sim_test && ./sim_test
 
   mod:
     name: Geode mod (Windows)
