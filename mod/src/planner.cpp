@@ -26,6 +26,7 @@ struct RawObj {
     int id = 0;
     float x = 0, y = 0, rot = 0, sx = 1, sy = 1;
     bool fx = false, fy = false;
+    std::string raw;  // original object string, so the game can build the object itself
 };
 
 struct Parsed {
@@ -143,6 +144,7 @@ void parseLevel(std::string const& data, Parsed& out) {
             }
         }
         if (o.id <= 0) continue;
+        o.raw = std::string(parts[i]);
         out.maxX = std::max(out.maxX, o.x);
         out.objs.push_back(o);
     }
@@ -216,14 +218,19 @@ float g_hazW = 0.f, g_hazH = 0.f;  // first hazard box the game gave us (diagnos
 
 bool buildObject(RawObj const& r, sim::Obj& out, bool& unsupported) {
     unsupported = false;
-    GameObject* o = GameObject::createWithKey(r.id);
-    if (!o) return false;
-    o->setPosition({r.x, r.y});
-    o->setRotation(r.rot);
-    o->setScaleX(r.sx);
-    o->setScaleY(r.sy);
-    if (r.fx) o->setFlipX(true);
-    if (r.fy) o->setFlipY(true);
+    // objectFromString is what the game itself uses to load a level: it sets the object's type, hitbox,
+    // rotation, flips and scale. createWithKey alone leaves every object as a plain solid block.
+    GameObject* o = GameObject::objectFromString(r.raw, false);
+    if (!o) {
+        o = GameObject::createWithKey(r.id);
+        if (!o) return false;
+        o->setPosition({r.x, r.y});
+        o->setRotation(r.rot);
+        o->setScaleX(r.sx);
+        o->setScaleY(r.sy);
+        if (r.fx) o->setFlipX(true);
+        if (r.fy) o->setFlipY(true);
+    }
     if (isUnsupported(o)) {
         unsupported = true;
         return false;
@@ -289,6 +296,8 @@ private:
     std::thread m_thread;
     std::atomic<bool> m_solved{false};
     std::atomic<int> m_attempt{1};
+    std::atomic<float> m_bestPct{0.f};
+    int m_counts[3] = {0, 0, 0};  // solid, hazard, other (diagnostics)
     std::shared_ptr<sim::Result> m_result = std::make_shared<sim::Result>();
 
     CCLabelBMFont* m_label = nullptr;
@@ -359,7 +368,10 @@ private:
                 for (; m_cursor < end; ++m_cursor) {
                     sim::Obj so;
                     bool unsup = false;
-                    if (buildObject(m_parsed.objs[m_cursor], so, unsup)) m_parsed.level.objs.push_back(so);
+                    if (buildObject(m_parsed.objs[m_cursor], so, unsup)) {
+                        m_parsed.level.objs.push_back(so);
+                        ++m_counts[so.kind == sim::K_SOLID ? 0 : so.kind == sim::K_HAZARD ? 1 : 2];
+                    }
                     else if (unsup) ++m_unsupported;
                 }
                 float f = static_cast<float>(m_cursor) / static_cast<float>(m_parsed.objs.size());
@@ -368,6 +380,8 @@ private:
                 if (m_cursor >= m_parsed.objs.size()) {
                     auto& lv = m_parsed.level;
                     lv.skipped = m_unsupported;
+                    log::info("AI Path: built {} objects: {} solid, {} hazard, {} other (of {} in level), raw hazard box {:.0f}x{:.0f}",
+                              lv.objs.size(), m_counts[0], m_counts[1], m_counts[2], m_parsed.objs.size(), g_hazW, g_hazH);
                     lv.endX = m_parsed.maxX;
                     lv.finalize();
                     lv.endX = std::max(lv.endX, m_parsed.maxX);
@@ -378,27 +392,35 @@ private:
                     p.hazardMargin = static_cast<float>(mod->getSettingValue<double>("hazard-margin"));
                     m_stage = Stage::Solve;
                     m_thread = std::thread([this, p]() {
-                        std::vector<sim::Params> tries;
-                        tries.push_back(p);
-                        sim::Params b = p;  // 2nd try: no safety margin, wider search
-                        b.hazardMargin = 0.f;
-                        b.beam = std::min(8000, p.beam * 2);
-                        tries.push_back(b);
-                        sim::Params c = b;  // 3rd try: slightly forgiving hazards, finer inputs, widest search
-                        c.hazardMargin = -3.f;
-                        c.beam = std::min(8000, p.beam * 3);
-                        c.chunk = std::max(1, std::min(p.chunk, 2));
-                        tries.push_back(c);
+                        auto const& lv = m_parsed.level;
+                        float const total = std::max(1.f, lv.endX - lv.startX);
                         float best = 0.f;
-                        for (size_t i = 0; i < tries.size(); ++i) {
-                            m_attempt = static_cast<int>(i) + 1;
+                        // Keep going until a route is found (or the player leaves the page). Every attempt
+                        // relaxes / varies the model: wider search, smaller safety margin, finer inputs.
+                        for (int i = 0; !m_prog.cancel; ++i) {
+                            sim::Params q = p;
+                            if (i > 0) q.hazardMargin = std::max(-8.f, p.hazardMargin - 1.5f * static_cast<float>(i));
+                            q.chunk = i < 2 ? p.chunk : std::max(1, p.chunk - 1 - (i % 3));
+                            q.beam = std::min(8000, p.beam << std::min(i, 3));
+                            // keep the history (layers x beam x 2 bytes) under ~300 MB
+                            double ticks = total / (311.58 / 240.0);
+                            double layers = std::max(1.0, ticks / q.chunk);
+                            int cap = static_cast<int>(std::max(100.0, 150e6 / layers));
+                            q.beam = std::min(q.beam, cap);
+                            m_attempt = i + 1;
                             m_prog.frac = 0.f;
-                            sim::Result r = sim::solve(m_parsed.level, tries[i], &m_prog);
+                            sim::Result r = sim::solve(lv, q, &m_prog);
                             best = std::max(best, r.bestX);
-                            if (r.ok || m_prog.cancel || i + 1 == tries.size()) {
+                            m_bestPct = 100.f * (best - lv.startX) / total;
+                            if (r.ok) {
                                 r.bestX = best;
                                 *m_result = std::move(r);
                                 break;
+                            }
+                            if (i == 0) {
+                                *m_result = r;  // keep the first failure's diagnostics for the log
+                                log::warn("AI Path: attempt 1 failed at {:.0f}% (killIdx {} mode {} y{:.0f})",
+                                          m_bestPct.load(), r.killIdx, static_cast<int>(r.killMode), r.killY);
                             }
                         }
                         m_solved = true;
@@ -409,7 +431,7 @@ private:
             case Stage::Solve: {
                 float f = m_prog.frac.load();
                 setBar(f);
-                m_label->setString(fmt::format("Calculating route... {}% (try {}/3)", static_cast<int>(f * 100), m_attempt.load()).c_str());
+                m_label->setString(fmt::format("Calculating route... {}%  attempt {} (best {:.0f}%)", static_cast<int>(f * 100), m_attempt.load(), m_bestPct.load()).c_str());
                 if (m_solved) {
                     m_thread.join();
                     if (m_result->ok) {
@@ -432,9 +454,9 @@ private:
                                                  o.x0, o.y0, o.x1 - o.x0, o.y1 - o.y0);
                         }
                         std::string report = fmt::format(
-                            "no route: {:.0f}%, mode {}, player y{:.0f}, killed by {}, start x{:.0f} mode {}, {} objs, {} unsupported, raw hazard {:.0f}x{:.0f}",
+                            "no route: {:.0f}%, mode {}, player y{:.0f}, killed by {}, start x{:.0f} mode {}, {} objs ({} solid {} hazard), {} unsupported, raw hazard {:.0f}x{:.0f}",
                             pct, static_cast<int>(m_result->killMode), m_result->killY, killer, m_parsed.level.startX,
-                            static_cast<int>(m_parsed.level.startMode), m_parsed.level.objs.size(), m_unsupported, g_hazW, g_hazH);
+                            static_cast<int>(m_parsed.level.startMode), m_parsed.level.objs.size(), m_counts[0], m_counts[1], m_unsupported, g_hazW, g_hazH);
                         log::warn("AI Path: {}", report);
                         fail(fmt::format("no route found ({:.0f}%)", pct));
                         m_closeIn = 2.0f;
